@@ -517,6 +517,17 @@ For comprehensive backdrop recommendations, image sources, and technical specifi
   `window:set_config_overrides()` override that survives config reloads
 - Focus mode (`SUPER + b`) shows solid color instead of image
 
+### Black backdrop = wiped blob cache (not an image-style problem)
+
+WezTerm stores decoded backdrop frames in `~/Library/Caches/wezterm/wezterm-blob-lease-*/sha256-*`
+and re-reads them on every config reload. If something deletes that dir while WezTerm runs, the
+backdrop renders black and `Cmd+.` / `Cmd+B` cannot fix it (stale in-memory decode cache). Log
+signature: `frame data error: Storage location ... may be corrupt`. `events/backdrop-heal.lua`
+detects this and reloads backdrops via byte-different copies (`BackDrops:source_path()`, stored in
+`~/.local/share/wezterm/backdrop-heal/`). Always build `source.File` through `source_path()`.
+Caveat: newer WezTerm (after commit eb8df995, 2026-11) skips rewriting a blob that still has live
+refs, which would defeat this heal; restarting WezTerm is the fallback there.
+
 ## Advanced Debugging
 
 **Enable Debug Logging:**

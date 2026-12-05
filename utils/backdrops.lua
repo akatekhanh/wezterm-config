@@ -11,6 +11,10 @@ math.random()
 
 local GLOB_PATTERN = '*.{jpg,jpeg,png,gif,bmp,ico,tiff,pnm,dds,tga}'
 
+-- Bản sao ảnh nền dùng khi cache blob của WezTerm bị xoá (xem events/backdrop-heal.lua).
+-- Cố ý nằm NGOÀI ~/Library/Caches, vì chính chỗ đó là chỗ bị dọn.
+local HEAL_DIR = wezterm.home_dir .. '/.local/share/wezterm/backdrop-heal/'
+
 ---@class BackDrops
 ---@field current_idx number index of current image
 ---@field images string[] background images
@@ -130,6 +134,65 @@ local function file_exists(path)
    return false
 end
 
+BackDrops.heal_dir = HEAL_DIR
+
+---Thế hệ heal hiện tại của process GUI này (lưu trong wezterm.GLOBAL để sống qua config
+---reload). 0 = chưa từng heal → dùng thẳng ảnh gốc.
+---@return number
+function BackDrops:heal_generation()
+   return tonumber(wezterm.GLOBAL.backdrop_heal_gen) or 0
+end
+
+---Đường dẫn thật đưa vào `source.File` cho ảnh gốc `original`.
+---
+---Sau khi cache blob bị xoá, mọi ảnh WezTerm đã từng giải mã đều nằm trong cache giải mã của
+---nó (key = sha256 nội dung file) và trỏ vào file frame đã mất; nạp lại cùng file — kể cả qua
+---Cmd+. — vẫn trúng cache cũ và ra nền đen. Bản sao này giống ảnh gốc từng pixel nhưng có thêm
+---vài byte sau cuối file (decoder PNG/JPEG bỏ qua) → hash khác → WezTerm giải mã lại và ghi
+---lại file frame, nên cả lease cũ lẫn mới đều đọc được.
+---@param original string
+---@return string
+function BackDrops:source_path(original)
+   local gen = self:heal_generation()
+   local token = wezterm.GLOBAL.backdrop_heal_token
+   if gen == 0 or not token or not original then
+      return original
+   end
+   local copy = HEAL_DIR .. token .. '-g' .. gen .. '-' .. original:match('([^/]+)$')
+   if file_exists(copy) then
+      return copy
+   end
+   local src = io.open(original, 'rb')
+   if not src then
+      return original
+   end
+   local data = src:read('a')
+   src:close()
+   local dst = io.open(copy, 'wb')
+   if not dst then
+      return original
+   end
+   dst:write(data, '\nwezterm-backdrop-heal ', token, ' g', tostring(gen), '\n')
+   dst:close()
+   return copy
+end
+
+---Ngược lại của source_path: đường dẫn trong override → ảnh gốc.
+---@param path string
+---@return string
+function BackDrops:original_path(path)
+   if type(path) ~= 'string' or path:sub(1, #HEAL_DIR) ~= HEAL_DIR then
+      return path
+   end
+   local base = path:match('%-g%d+%-([^/]+)$')
+   for _, img in ipairs(self.images) do
+      if img:match('([^/]+)$') == base then
+         return img
+      end
+   end
+   return path
+end
+
 ---Create the `background` options with the current image
 ---@private
 ---@return table
@@ -155,7 +218,7 @@ function BackDrops:_create_opts()
    return {
       self:_base_layer(),
       {
-         source = { File = self.images[self.current_idx] },
+         source = { File = self:source_path(self.images[self.current_idx]) },
          horizontal_align = 'Center',
          vertical_align = 'Middle',
          -- 'Cover' keeps the aspect ratio and crops the overflow.
